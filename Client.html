@@ -1,0 +1,113 @@
+<script>
+  const $ = id => document.getElementById(id);
+  let students = [];
+  let dirty = false;
+  let current = { id: '', week: 1 };
+
+  function run(fn, args, done) {
+    $('message').textContent = 'Working…';
+    google.script.run
+      .withSuccessHandler(result => { $('message').textContent = ''; done(result); })
+      .withFailureHandler(err => {
+        $('message').textContent = err.message;
+        $('save').disabled = !students.length;
+        $('create').disabled = false;
+      })[fn](...args);
+  }
+
+  function el(tag, props) {
+    return Object.assign(document.createElement(tag), props);
+  }
+
+  function loadClasses(selectId) {
+    run('listClasses', [], classes => {
+      $('classSelect').replaceChildren(...classes.map(c => new Option(c.name, c.id)));
+      if (selectId) $('classSelect').value = selectId;
+      if (classes.length) loadClass();
+      else $('message').textContent = 'No classes yet. Add one below.';
+    });
+  }
+
+  function loadClass() {
+    current.id = $('classSelect').value;
+    students = [];
+    render();
+    const id = current.id;
+    run('getClass', [id], data => {
+      if (id !== current.id) return; // a newer class was picked
+      students = data;
+      render();
+    });
+  }
+
+  function render() {
+    current.week = Number($('weekSelect').value);
+    dirty = false;
+    $('save').disabled = !students.length;
+    $('roster').replaceChildren(...students.map(s => {
+      s.status = s.weeks[current.week - 1];
+      s.newShows = [...s.shows];
+      const item = el('li');
+      const row = el('div', { className: 'row' });
+      [['P', 'Present'], ['L', 'Late'], ['A', 'Absent']].forEach(([code, text]) => {
+        const b = el('button', { type: 'button', className: code, textContent: text });
+        b.setAttribute('aria-pressed', s.status === code);
+        b.onclick = () => {
+          s.status = s.status === code ? '' : code;
+          dirty = true;
+          row.querySelectorAll('button').forEach(x =>
+            x.setAttribute('aria-pressed', x.className === s.status));
+        };
+        row.append(b);
+      });
+      [0, 1].forEach(i => {
+        const box = el('input', { type: 'checkbox', checked: s.newShows[i] });
+        box.style.width = 'auto';
+        box.onchange = () => { s.newShows[i] = box.checked; dirty = true; };
+        const label = el('label');
+        label.append(box, ' Show ' + (i + 1));
+        row.append(label);
+      });
+      item.append(el('strong', { textContent: s.name }), row);
+      return item;
+    }));
+  }
+
+  function okToLeave() {
+    if (!dirty || confirm('Discard unsaved changes?')) return true;
+    $('classSelect').value = current.id;
+    $('weekSelect').value = current.week;
+    return false;
+  }
+
+  for (let w = 1; w <= 8; w++) $('weekSelect').add(new Option('Week ' + w, w));
+  $('classSelect').onchange = () => { if (okToLeave()) loadClass(); };
+  $('weekSelect').onchange = () => { if (okToLeave()) render(); };
+
+  $('save').onclick = () => {
+    const { id, week } = current;
+    const records = students.map(s => ({ name: s.name, status: s.status, shows: s.newShows }));
+    $('save').disabled = true;
+    run('saveWeek', [id, week, records], () => {
+      records.forEach((r, i) => {
+        students[i].weeks[week - 1] = r.status;
+        students[i].shows = [...r.shows];
+      });
+      if (id === current.id) render();
+      $('message').textContent = 'Attendance saved.';
+    });
+  };
+
+  $('create').onclick = () => {
+    if (!okToLeave()) return;
+    $('create').disabled = true;
+    run('createClass', [$('newName').value, $('newStudents').value.split('\n')], c => {
+      dirty = false;
+      $('create').disabled = false;
+      $('newName').value = $('newStudents').value = '';
+      loadClasses(c.id);
+    });
+  };
+
+  loadClasses();
+</script>

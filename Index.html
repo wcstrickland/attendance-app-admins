@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <?!= include('Styles'); ?>
+</head>
+<body>
+  <h1>Class attendance</h1>
+  <div class="pickers">
+    <label>Class <select id="classSelect"></select></label>
+    <label>Week <select id="weekSelect"></select></label>
+  </div>
+  <p id="message" role="status"></p>
+  <ul id="roster"></ul>
+  <button id="save" disabled>Save attendance</button>
+  <details>
+    <summary>Add a class</summary>
+    <label>Class name <input id="newName"></label>
+    <label>Students, one per line <textarea id="newStudents" rows="6"></textarea></label>
+    <button id="create">Create class</button>
+  </details>
+  <?!= include('Client'); ?>
+</body>
+</html>
