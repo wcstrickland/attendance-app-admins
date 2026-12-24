@@ -6,12 +6,14 @@
   .pickers { display: flex; gap: 1rem; flex-wrap: wrap; }
   #roster { list-style: none; padding: 0; }
   #roster li { padding: .75rem 0; border-bottom: 1px solid #d5d9e2; }
-  .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: .4rem; }
-  .row button { background: #fff; border: 1px solid #8a93a6; border-radius: 4px; cursor: pointer; }
+  .row { display: flex; gap: .35rem; flex-wrap: wrap; align-items: center; margin-top: .4rem; font-size: .875rem; }
+  .row button { padding: .4rem .55rem; background: #fff; border: 1px solid #8a93a6; border-radius: 4px; cursor: pointer; }
   .row button[aria-pressed="true"] { color: #fff; border-color: transparent; }
   .row .P[aria-pressed="true"] { background: #1f7a4d; }
   .row .L[aria-pressed="true"] { background: #8a5a00; }
   .row .A[aria-pressed="true"] { background: #a8322d; }
-  .row label { margin: 0 0 0 .5rem; font-weight: 400; }
+  .row label { display: inline-flex; align-items: center; gap: .2rem; margin: 0 0 0 .25rem; font-weight: 400; white-space: nowrap; }
+  .row input[type=checkbox] { margin: 0; }
+  @media (max-width: 480px) { body { padding: .75rem; } }
   #save { width: 100%; margin: 1rem 0; }
 </style>
