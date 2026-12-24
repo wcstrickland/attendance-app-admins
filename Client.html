@@ -1,113 +1,369 @@
 <script>
-  const $ = id => document.getElementById(id);
+  /*
+   * Browser-side code. It shows the page, keeps track of what the user has
+   * changed, and calls the server functions in Service.js through
+   * google.script.run.
+   */
+
+  /**
+   * @typedef {Object} ClassInfo
+   * @property {string} id The class spreadsheet's ID.
+   * @property {string} name The class name.
+   */
+
+  /**
+   * @typedef {Object} Student
+   * @property {string} name The student's name.
+   * @property {string[]} weeks Saved status for each week: 'P', 'A', 'L' or ''.
+   * @property {boolean[]} shows Saved show checkboxes (two values).
+   * @property {string} [status] Status shown for the selected week (may be edited).
+   * @property {boolean[]} [newShows] Show checkboxes as currently shown (may be edited).
+   */
+
+  /** Number of weeks in a class. Must match WEEKS in Service.js. */
+  const WEEKS_PER_CLASS = 8;
+
+  /** Number of shows each student has to see. */
+  const SHOWS_PER_STUDENT = 2;
+
+  /** The attendance buttons shown for each student, in display order. */
+  const STATUS_BUTTONS = [
+    { code: 'P', label: 'Present' },
+    { code: 'L', label: 'Late' },
+    { code: 'A', label: 'Absent' },
+  ];
+
+  /** The students of the selected class. Empty until a class has loaded. */
   let students = [];
-  let dirty = false;
-  let current = { id: '', week: 1 };
 
-  function run(fn, args, done) {
-    $('message').textContent = 'Working…';
-    google.script.run
-      .withSuccessHandler(result => { $('message').textContent = ''; done(result); })
-      .withFailureHandler(err => {
-        $('message').textContent = err.message;
-        $('save').disabled = !students.length;
-        $('create').disabled = false;
-      })[fn](...args);
+  /** True when the user has changed something that has not been saved yet. */
+  let hasUnsavedChanges = false;
+
+  /** The class and week that are currently selected. */
+  let currentSelection = { id: '', week: 1 };
+
+  /**
+   * Shortcut for document.getElementById.
+   *
+   * @param {string} id The element's id attribute.
+   * @return {HTMLElement} The element.
+   */
+  function getById(id) {
+    return document.getElementById(id);
   }
 
-  function el(tag, props) {
-    return Object.assign(document.createElement(tag), props);
+  /**
+   * Creates an HTML element and sets properties on it.
+   *
+   * @param {string} tag The tag name, for example 'button'.
+   * @param {Object} [properties] Properties to set, for example {textContent: 'Hi'}.
+   * @return {HTMLElement} The new element (not yet added to the page).
+   */
+  function createElement(tag, properties) {
+    const element = document.createElement(tag);
+    Object.assign(element, properties);
+    return element;
   }
 
-  function loadClasses(selectId) {
-    run('listClasses', [], classes => {
-      $('classSelect').replaceChildren(...classes.map(c => new Option(c.name, c.id)));
-      if (selectId) $('classSelect').value = selectId;
-      if (classes.length) loadClass();
-      else $('message').textContent = 'No classes yet. Add one below.';
-    });
+  /**
+   * Calls a function in Service.js and handles the result. While waiting, it
+   * shows "Working…". If the server reports an error, the error is shown to
+   * the user and the buttons are re-enabled.
+   *
+   * @param {string} functionName The name of the server function, e.g. 'saveWeek'.
+   * @param {Array} args The arguments to pass to that function.
+   * @param {function(*): void} onSuccess Called with the server's return value.
+   */
+  function callServer(functionName, args, onSuccess) {
+    getById('message').textContent = 'Working…';
+
+    /** @param {*} result The value returned by the server function. */
+    function handleSuccess(result) {
+      getById('message').textContent = '';
+      onSuccess(result);
+    }
+
+    /** @param {Error} error The error thrown by the server function. */
+    function handleFailure(error) {
+      getById('message').textContent = error.message;
+      getById('save').disabled = !students.length;
+      getById('create').disabled = false;
+    }
+
+    // google.script.run is a builder: each call returns a new runner object
+    // that remembers the handlers, and the server function is called last.
+    let runner = google.script.run;
+    runner = runner.withSuccessHandler(handleSuccess);
+    runner = runner.withFailureHandler(handleFailure);
+    runner[functionName](...args);
   }
 
+  /**
+   * Loads the list of classes into the class drop-down, then loads the
+   * roster of the selected class.
+   *
+   * @param {string} [classIdToSelect] A class ID to select (used after creating a class).
+   */
+  function loadClasses(classIdToSelect) {
+    /** @param {ClassInfo[]} classes The classes returned by the server. */
+    function showClasses(classes) {
+      const options = [];
+      for (let i = 0; i < classes.length; i++) {
+        options.push(new Option(classes[i].name, classes[i].id));
+      }
+      getById('classSelect').replaceChildren(...options);
+
+      if (classIdToSelect) {
+        getById('classSelect').value = classIdToSelect;
+      }
+
+      if (classes.length) {
+        loadClass();
+      } else {
+        getById('message').textContent = 'No classes yet. Add one below.';
+      }
+    }
+
+    callServer('listClasses', [], showClasses);
+  }
+
+  /**
+   * Loads the roster of the class chosen in the drop-down and shows it.
+   * The roster is empty while loading.
+   */
   function loadClass() {
-    current.id = $('classSelect').value;
+    currentSelection.id = getById('classSelect').value;
     students = [];
-    render();
-    const id = current.id;
-    run('getClass', [id], data => {
-      if (id !== current.id) return; // a newer class was picked
+    renderRoster();
+
+    const requestedClassId = currentSelection.id;
+
+    /** @param {Student[]} data The roster returned by the server. */
+    function showRoster(data) {
+      // If the user picked a different class while this one was loading,
+      // ignore the late answer.
+      if (requestedClassId !== currentSelection.id) {
+        return;
+      }
       students = data;
-      render();
+      renderRoster();
+    }
+
+    callServer('getClass', [requestedClassId], showRoster);
+  }
+
+  /**
+   * Redraws the student list for the selected week. This also discards any
+   * unsaved edits, since each student's displayed status is reloaded from the
+   * saved data.
+   */
+  function renderRoster() {
+    currentSelection.week = Number(getById('weekSelect').value);
+    hasUnsavedChanges = false;
+    getById('save').disabled = !students.length;
+
+    const items = [];
+    for (let i = 0; i < students.length; i++) {
+      items.push(buildStudentItem(students[i]));
+    }
+    getById('roster').replaceChildren(...items);
+  }
+
+  /**
+   * Builds the list item for one student: the name, the Present/Late/Absent
+   * buttons, and the show checkboxes.
+   *
+   * @param {Student} student The student to show.
+   * @return {HTMLLIElement} The list item.
+   */
+  function buildStudentItem(student) {
+    // Start the editable values from what is saved for the selected week.
+    student.status = student.weeks[currentSelection.week - 1];
+    student.newShows = [...student.shows]; // a copy, so edits don't change the saved values
+
+    const row = createElement('div', { className: 'row' });
+
+    for (let i = 0; i < STATUS_BUTTONS.length; i++) {
+      const button = buildStatusButton(student, row, STATUS_BUTTONS[i]);
+      row.append(button);
+    }
+    for (let showIndex = 0; showIndex < SHOWS_PER_STUDENT; showIndex++) {
+      const checkbox = buildShowCheckbox(student, showIndex);
+      row.append(checkbox);
+    }
+
+    const item = createElement('li');
+    const nameLabel = createElement('strong', { textContent: student.name });
+    item.append(nameLabel, row);
+    return item;
+  }
+
+  /**
+   * Builds one Present, Late or Absent button. Clicking it selects that
+   * status, or clears the status if it was already selected.
+   *
+   * @param {Student} student The student the button belongs to.
+   * @param {HTMLElement} row The row that holds all of the student's buttons.
+   * @param {{code: string, label: string}} definition The button's status code and text.
+   * @return {HTMLButtonElement} The button.
+   */
+  function buildStatusButton(student, row, definition) {
+    const button = createElement('button', {
+      type: 'button',
+      className: definition.code, // the CSS uses this class to color the button
+      textContent: definition.label,
     });
+    button.setAttribute('aria-pressed', student.status === definition.code);
+
+    button.onclick = function () {
+      if (student.status === definition.code) {
+        student.status = ''; // clicking the selected button again clears it
+      } else {
+        student.status = definition.code;
+      }
+      hasUnsavedChanges = true;
+      refreshStatusButtons(row, student.status);
+    };
+
+    return button;
   }
 
-  function render() {
-    current.week = Number($('weekSelect').value);
-    dirty = false;
-    $('save').disabled = !students.length;
-    $('roster').replaceChildren(...students.map(s => {
-      s.status = s.weeks[current.week - 1];
-      s.newShows = [...s.shows];
-      const item = el('li');
-      const row = el('div', { className: 'row' });
-      [['P', 'Present'], ['L', 'Late'], ['A', 'Absent']].forEach(([code, text]) => {
-        const b = el('button', { type: 'button', className: code, textContent: text });
-        b.setAttribute('aria-pressed', s.status === code);
-        b.onclick = () => {
-          s.status = s.status === code ? '' : code;
-          dirty = true;
-          row.querySelectorAll('button').forEach(x =>
-            x.setAttribute('aria-pressed', x.className === s.status));
-        };
-        row.append(b);
-      });
-      [0, 1].forEach(i => {
-        const box = el('input', { type: 'checkbox', checked: s.newShows[i] });
-        box.style.width = 'auto';
-        box.onchange = () => { s.newShows[i] = box.checked; dirty = true; };
-        const label = el('label');
-        label.append(box, ' Show ' + (i + 1));
-        row.append(label);
-      });
-      item.append(el('strong', { textContent: s.name }), row);
-      return item;
-    }));
+  /**
+   * Updates which of a student's status buttons look "pressed".
+   *
+   * @param {HTMLElement} row The row that holds the student's buttons.
+   * @param {string} status The selected status code, or '' for none.
+   */
+  function refreshStatusButtons(row, status) {
+    const buttons = row.querySelectorAll('button');
+    for (let i = 0; i < buttons.length; i++) {
+      // Each button's class name is its status code ('P', 'L' or 'A').
+      buttons[i].setAttribute('aria-pressed', buttons[i].className === status);
+    }
   }
 
+  /**
+   * Builds the checkbox (with its label) for one of a student's shows.
+   *
+   * @param {Student} student The student the checkbox belongs to.
+   * @param {number} showIndex Which show: 0 for Show 1, 1 for Show 2.
+   * @return {HTMLLabelElement} The label containing the checkbox.
+   */
+  function buildShowCheckbox(student, showIndex) {
+    const checkbox = createElement('input', {
+      type: 'checkbox',
+      checked: student.newShows[showIndex],
+    });
+    checkbox.style.width = 'auto';
+
+    checkbox.onchange = function () {
+      student.newShows[showIndex] = checkbox.checked;
+      hasUnsavedChanges = true;
+    };
+
+    const label = createElement('label');
+    label.append(checkbox, ' Show ' + (showIndex + 1)); // showIndex 0 is "Show 1"
+    return label;
+  }
+
+  /**
+   * Called before switching class or week (which discards unsaved edits).
+   * If there are unsaved edits, asks the user to confirm. If the user cancels,
+   * the drop-downs are put back to their previous values.
+   *
+   * @return {boolean} True if it is fine to continue, false if the user canceled.
+   */
   function okToLeave() {
-    if (!dirty || confirm('Discard unsaved changes?')) return true;
-    $('classSelect').value = current.id;
-    $('weekSelect').value = current.week;
+    if (!hasUnsavedChanges || confirm('Discard unsaved changes?')) {
+      return true;
+    }
+
+    getById('classSelect').value = currentSelection.id;
+    getById('weekSelect').value = currentSelection.week;
     return false;
   }
 
-  for (let w = 1; w <= 8; w++) $('weekSelect').add(new Option('Week ' + w, w));
-  $('classSelect').onchange = () => { if (okToLeave()) loadClass(); };
-  $('weekSelect').onchange = () => { if (okToLeave()) render(); };
+  /** Runs when the user picks a different class. */
+  function onClassChanged() {
+    if (okToLeave()) {
+      loadClass();
+    }
+  }
 
-  $('save').onclick = () => {
-    const { id, week } = current;
-    const records = students.map(s => ({ name: s.name, status: s.status, shows: s.newShows }));
-    $('save').disabled = true;
-    run('saveWeek', [id, week, records], () => {
-      records.forEach((r, i) => {
-        students[i].weeks[week - 1] = r.status;
-        students[i].shows = [...r.shows];
+  /** Runs when the user picks a different week. */
+  function onWeekChanged() {
+    if (okToLeave()) {
+      renderRoster();
+    }
+  }
+
+  /** Runs when the user clicks "Save attendance". Sends the selected week to the server. */
+  function onSaveClicked() {
+    const classId = currentSelection.id;
+    const week = currentSelection.week;
+
+    const records = [];
+    for (let i = 0; i < students.length; i++) {
+      records.push({
+        name: students[i].name,
+        status: students[i].status,
+        shows: students[i].newShows,
       });
-      if (id === current.id) render();
-      $('message').textContent = 'Attendance saved.';
-    });
-  };
+    }
 
-  $('create').onclick = () => {
-    if (!okToLeave()) return;
-    $('create').disabled = true;
-    run('createClass', [$('newName').value, $('newStudents').value.split('\n')], c => {
-      dirty = false;
-      $('create').disabled = false;
-      $('newName').value = $('newStudents').value = '';
-      loadClasses(c.id);
-    });
-  };
+    getById('save').disabled = true; // prevents double-clicking while saving
+
+    /** Called once the server has saved everything. */
+    function onSaved() {
+      // Copy the saved values into the local data so they become the new "saved" state.
+      for (let i = 0; i < records.length; i++) {
+        students[i].weeks[week - 1] = records[i].status;
+        students[i].shows = [...records[i].shows];
+      }
+
+      if (classId === currentSelection.id) {
+        renderRoster();
+      }
+      getById('message').textContent = 'Attendance saved.';
+    }
+
+    callServer('saveWeek', [classId, week, records], onSaved);
+  }
+
+  /** Runs when the user clicks "Create class". Sends the new class to the server. */
+  function onCreateClicked() {
+    if (!okToLeave()) {
+      return;
+    }
+
+    getById('create').disabled = true; // prevents double-clicking while creating
+
+    const className = getById('newName').value;
+    const studentNames = getById('newStudents').value.split('\n'); // one name per line
+
+    /** @param {ClassInfo} createdClass The class the server just created. */
+    function onClassCreated(createdClass) {
+      hasUnsavedChanges = false;
+      getById('create').disabled = false;
+      getById('newName').value = '';
+      getById('newStudents').value = '';
+      loadClasses(createdClass.id);
+    }
+
+    callServer('createClass', [className, studentNames], onClassCreated);
+  }
+
+  // ---- Start-up: runs once when the page loads ----
+
+  // Fill the week drop-down with "Week 1" ... "Week 8".
+  for (let week = 1; week <= WEEKS_PER_CLASS; week++) {
+    getById('weekSelect').add(new Option('Week ' + week, week));
+  }
+
+  getById('classSelect').onchange = onClassChanged;
+  getById('weekSelect').onchange = onWeekChanged;
+  getById('save').onclick = onSaveClicked;
+  getById('create').onclick = onCreateClicked;
 
   loadClasses();
 </script>

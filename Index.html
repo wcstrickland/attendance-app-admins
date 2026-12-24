@@ -2,23 +2,34 @@
 <html>
 <head>
   <base target="_top">
+  <!-- The CSS from Styles.html is inserted here when the page is built -->
   <?!= include('Styles'); ?>
 </head>
 <body>
   <h1>Class attendance</h1>
+
+  <!-- Pick which class and which week to take attendance for -->
   <div class="pickers">
     <label>Class <select id="classSelect"></select></label>
     <label>Week <select id="weekSelect"></select></label>
   </div>
+
+  <!-- Status and error messages are shown here -->
   <p id="message" role="status"></p>
+
+  <!-- One list item per student, filled in by Client.html -->
   <ul id="roster"></ul>
   <button id="save" disabled>Save attendance</button>
+
+  <!-- Form for adding a new class -->
   <details>
     <summary>Add a class</summary>
     <label>Class name <input id="newName"></label>
     <label>Students, one per line <textarea id="newStudents" rows="6"></textarea></label>
     <button id="create">Create class</button>
   </details>
+
+  <!-- The page's JavaScript from Client.html is inserted here -->
   <?!= include('Client'); ?>
 </body>
 </html>
